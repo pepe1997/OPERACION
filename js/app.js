@@ -7,6 +7,27 @@ function limpiar(valor) {
   return String(valor).trim();
 }
 
+function htmlSeguro(valor) {
+  return String(valor ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[char]));
+}
+
+function atributoSeguro(valor) {
+  return htmlSeguro(valor);
+}
+
+function argumentoSeguro(valor) {
+  return atributoSeguro(JSON.stringify(String(valor ?? ""))
+    .replace(/</g, "\\u003C")
+    .replace(/>/g, "\\u003E")
+    .replace(/&/g, "\\u0026"));
+}
+
 function normalizar(valor) {
   return limpiar(valor).replace(/'/g, "").replace(/\.0$/, "").replace(/\s/g, "").toUpperCase();
 }
@@ -89,15 +110,15 @@ function ordenarUbicacion(a, b) {
 }
 
 function kpi(label, value, note = "", clase = "") {
-  return `<div class="kpi ${clase}"><span>${label}</span><strong>${value}</strong>${note ? `<small>${note}</small>` : ""}</div>`;
+  return `<div class="kpi ${atributoSeguro(clase)}"><span>${htmlSeguro(label)}</span><strong>${htmlSeguro(value)}</strong>${note ? `<small>${htmlSeguro(note)}</small>` : ""}</div>`;
 }
 
 function tabla(headers, rows, empty = "Sin datos") {
   return `
     <div class="table-wrap">
       <table>
-        <thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead>
-        <tbody>${rows.join("") || `<tr><td colspan="${headers.length}">${empty}</td></tr>`}</tbody>
+        <thead><tr>${headers.map(h => `<th>${htmlSeguro(h)}</th>`).join("")}</tr></thead>
+        <tbody>${rows.join("") || `<tr><td colspan="${headers.length}">${htmlSeguro(empty)}</td></tr>`}</tbody>
       </table>
     </div>
   `;
@@ -106,9 +127,9 @@ function tabla(headers, rows, empty = "Sin datos") {
 function tablaConId(id, headers, rows, empty = "Sin datos") {
   return `
     <div class="table-wrap">
-      <table id="${id}">
-        <thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead>
-        <tbody>${rows.join("") || `<tr><td colspan="${headers.length}">${empty}</td></tr>`}</tbody>
+      <table id="${atributoSeguro(id)}">
+        <thead><tr>${headers.map(h => `<th>${htmlSeguro(h)}</th>`).join("")}</tr></thead>
+        <tbody>${rows.join("") || `<tr><td colspan="${headers.length}">${htmlSeguro(empty)}</td></tr>`}</tbody>
       </table>
     </div>
   `;
@@ -133,6 +154,43 @@ function descargarExcel(nombre, html) {
   a.href = URL.createObjectURL(blob);
   a.download = `${nombre}.xls`;
   a.click();
+}
+
+async function copiarTablaVisible(id) {
+  const table = document.getElementById(id);
+  if (!table) return alert("No se encontro la tabla");
+
+  const filas = Array.from(table.querySelectorAll("tr"))
+    .filter(tr => tr.offsetParent !== null)
+    .map(tr => Array.from(tr.children).map(cell => cell.innerText.trim()).join("\t"))
+    .filter(Boolean);
+
+  if (!filas.length) return alert("No hay filas visibles para copiar");
+
+  const texto = filas.join("\n");
+  try {
+    await navigator.clipboard.writeText(texto);
+  } catch (error) {
+    const area = document.createElement("textarea");
+    area.value = texto;
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  alert("Tabla copiada al portapapeles");
+}
+
+function exportarTablaVisible(id, nombre) {
+  const table = document.getElementById(id);
+  if (!table) return alert("No se encontro la tabla");
+
+  const clone = table.cloneNode(true);
+  Array.from(clone.querySelectorAll("tr")).forEach((tr, index) => {
+    const original = table.querySelectorAll("tr")[index];
+    if (original && original.style.display === "none") tr.remove();
+  });
+  descargarExcel(nombre, clone.outerHTML);
 }
 
 function prepararHtmlExcel(html) {
@@ -333,6 +391,12 @@ function verDashboard() {
   const ocupacionDinamica = pct(r.dinamicasOcupadas, totalDinamicas);
 
   document.getElementById("modulo").innerHTML = `
+    ${(advertenciasCarga || []).length ? `
+      <section class="notice danger">
+        <strong>Revisar datos:</strong>
+        ${(advertenciasCarga || []).map(msg => `<span>${htmlSeguro(msg)}</span>`).join("")}
+      </section>
+    ` : ""}
     <section class="hero-dashboard">
       <div>
         <span>Panel visual</span>
@@ -349,6 +413,14 @@ function verDashboard() {
       ${semaforo("Slotting", fmt(r.slotting.length), "productos con sugerencia", estadoSemaforo(r.slotting.length, 5, 20))}
       ${semaforo("Dinamicas libres", fmt(r.dinamicasLibres), `${ocupacionDinamica.toFixed(1)}% ocupadas`, estadoSemaforo(r.dinamicasLibres, 10, 25, true))}
       ${semaforo("Bloqueo", fmt(r.bloqueados), "productos bloqueados", estadoSemaforo(r.bloqueados, 5, 15))}
+    </section>
+
+    <section class="quick-actions">
+      <button onclick="verLpnsAntiguos()">Ver antiguos +7</button>
+      <button onclick="verPuntosControl()">Ver puntos control</button>
+      <button onclick="verBloqueo()">Ver bloqueo</button>
+      <button onclick="verSlotting()">Ver slotting</button>
+      <button onclick="verInventario()">Ver inventario</button>
     </section>
 
     <section class="dashboard-layout">
@@ -484,21 +556,108 @@ function renderLpns() {
       </div>
       ${tablaLpns(dataOtras)}
     </section>
+    ${seccionReservaActivo(q)}
   `;
 }
 
 function tablaLpns(data) {
   return tabla(["LPN", "Codigo", "Descripcion", "Ubicacion", "Estado", "Bultos", "Fecha"], data.slice(0, 1000).map(r => `
     <tr>
-      <td><strong>${limpiar(r.LPN)}</strong></td>
-      <td>${limpiar(r.CODIGO)}</td>
-      <td>${limpiar(r.DESCRIPCION)}</td>
-      <td>${limpiar(r.UBICACION) || "PALETERO"}</td>
-      <td>${limpiar(r.ESTADO)}</td>
+      <td><strong>${htmlSeguro(limpiar(r.LPN))}</strong></td>
+      <td>${htmlSeguro(limpiar(r.CODIGO))}</td>
+      <td>${htmlSeguro(limpiar(r.DESCRIPCION))}</td>
+      <td>${htmlSeguro(limpiar(r.UBICACION) || "PALETERO")}</td>
+      <td>${htmlSeguro(limpiar(r.ESTADO))}</td>
       <td class="number">${fmt(num(r.BULTOS))}</td>
-      <td>${limpiar(r.FECHA)}</td>
+      <td>${htmlSeguro(limpiar(r.FECHA))}</td>
     </tr>
   `));
+}
+
+function productosReservaActivo(q = "") {
+  const reserva = new Map();
+  lpnsOperativos()
+    .filter(r => limpiar(r.UBICACION).toUpperCase().startsWith("MASS-"))
+    .forEach(r => {
+      const codigo = normalizar(r.CODIGO);
+      if (!codigo) return;
+      if (!reserva.has(codigo)) {
+        reserva.set(codigo, {
+          codigo,
+          desc: limpiar(r.DESCRIPCION),
+          ubicacionesReserva: new Set(),
+          lpns: new Set(),
+          bultosReserva: 0
+        });
+      }
+      const item = reserva.get(codigo);
+      item.ubicacionesReserva.add(limpiar(r.UBICACION));
+      item.lpns.add(limpiar(r.LPN));
+      item.bultosReserva += num(r.BULTOS);
+    });
+
+  const activo = new Map();
+  consolidarInventario().forEach(r => {
+    if (!r.codigo || r.unact <= 0) return;
+    if (!activo.has(r.codigo)) {
+      activo.set(r.codigo, {
+        ubicacionesActivo: new Set(),
+        unidadesActivo: 0,
+        bultosActivo: 0
+      });
+    }
+    const item = activo.get(r.codigo);
+    item.ubicacionesActivo.add(r.ubicacion);
+    item.unidadesActivo += r.unact;
+    item.bultosActivo += r.unact / (r.uxb || 1);
+  });
+
+  return Array.from(reserva.values())
+    .filter(r => activo.has(r.codigo))
+    .map(r => ({
+      ...r,
+      ...activo.get(r.codigo)
+    }))
+    .filter(r => {
+      const texto = [
+        r.codigo,
+        r.desc,
+        Array.from(r.ubicacionesReserva).join(" "),
+        Array.from(r.ubicacionesActivo).join(" ")
+      ].join(" ").toLowerCase();
+      return !q || texto.includes(q);
+    })
+    .sort((a, b) => b.bultosReserva - a.bultosReserva || b.bultosActivo - a.bultosActivo);
+}
+
+function seccionReservaActivo(q = "") {
+  const data = productosReservaActivo(q);
+  return `
+    <section class="card subcard">
+      <div class="section-head">
+        <div>
+          <h2>Productos en reserva y activo</h2>
+          <span class="muted-note">${fmt(data.length)} productos encontrados en ambos origenes</span>
+        </div>
+        <div class="filters">
+          <button onclick="copiarTablaVisible('tablaReservaActivo')">Copiar</button>
+          <button onclick="exportarTablaVisible('tablaReservaActivo', 'productos_reserva_activo')">Excel visible</button>
+        </div>
+      </div>
+      ${tablaConId("tablaReservaActivo", ["Codigo", "Descripcion", "Ubicacion reserva", "LPNs", "Bultos reserva", "Ubicacion activo", "Unidades activo", "Bultos activo"], data.map(r => `
+        <tr>
+          <td><strong>${htmlSeguro(r.codigo)}</strong></td>
+          <td>${htmlSeguro(r.desc)}</td>
+          <td>${htmlSeguro(Array.from(r.ubicacionesReserva).sort(ordenarUbicacion).join(", "))}</td>
+          <td>${fmt(r.lpns.size)}</td>
+          <td class="number">${fmt(r.bultosReserva)}</td>
+          <td>${htmlSeguro(Array.from(r.ubicacionesActivo).sort(ordenarUbicacion).join(", "))}</td>
+          <td>${fmt(r.unidadesActivo)}</td>
+          <td class="number">${fmt(r.bultosActivo)}</td>
+        </tr>
+      `), "No se encontraron productos presentes en reserva y activo.")}
+    </section>
+  `;
 }
 
 function calcularReservaMassIncidencias() {
@@ -1255,7 +1414,7 @@ function diagnosticoAptitudSlotting() {
 function codigosProductoBloqueados() {
   const productosPorAlt = new Map();
   dataProductos.forEach(p => {
-    const alt = normalizar(p.CODIGO_ALT || p.COD_ALT || p.COD_ALTERNATIVO);
+    const alt = normalizar(p.CODIGO_ALT || p.COD_ALT || p.COD_ALTERNATIVO || p["CODIGO ALTERNATIVO"] || p["Cod Alternat"]);
     const codigo = normalizar(p.CODIGO);
     if (alt && codigo) productosPorAlt.set(alt, codigo);
   });
@@ -1431,6 +1590,8 @@ function verSlotting() {
       </div>
       <div class="filters">
         <input class="search" id="filtroSlotting" placeholder="Buscar producto, descripcion o pasillo..." oninput="filtrarTabla('tablaSlotting', this.value)">
+        <button onclick="copiarTablaVisible('tablaSlotting')">Copiar visible</button>
+        <button onclick="exportarTablaVisible('tablaSlotting', 'slotting_visible')">Excel visible</button>
         <button onclick="exportarSlottingDinamicas()">Excel dinamicas</button>
         <button onclick="exportarSlottingPasillos()">Excel pasillos</button>
         <button onclick="exportarSlottingSugerencias()">Excel sugerencias</button>
@@ -1645,9 +1806,64 @@ function actualizarMinSlotting(index) {
   if (min) min.value = Math.ceil(max / 2);
 }
 
+function filtrarBloqueo() {
+  const q = limpiar(document.getElementById("filtroBloqueo")?.value).toLowerCase();
+  const estado = document.getElementById("estadoBloqueo")?.value || "todos";
+
+  document.querySelectorAll("#tablaBloqueo tbody tr").forEach(tr => {
+    const coincideTexto = !q || tr.innerText.toLowerCase().includes(q);
+    const coincideEstado = estado === "todos" || tr.dataset.estado === estado;
+    tr.style.display = coincideTexto && coincideEstado ? "" : "none";
+  });
+}
+
+function esUbicacionReservaBloqueo(ubicacion) {
+  return limpiar(ubicacion).toUpperCase().startsWith("MASS-");
+}
+
+function esUbicacionBloqueoSeparado(ubicacion) {
+  const ubi = limpiar(ubicacion).toUpperCase();
+  return ubi.includes("BLOQUEO") || ubi.includes("BLOQUEADO") || ubi.includes("CIRCUITO") || ubi.includes("PTS");
+}
+
+function resumenOperativoBloqueado(codigo, activo, lpnsBloqueados) {
+  const lpnProducto = lpnsBloqueados.filter(r => normalizar(r.CODIGO) === codigo);
+  const activoProducto = activo.filter(r => r.codigo === codigo);
+  const mass = lpnProducto.filter(r => esUbicacionReservaBloqueo(r.UBICACION));
+  const separado = lpnProducto.filter(r => esUbicacionBloqueoSeparado(r.UBICACION));
+  const otras = lpnProducto.filter(r =>
+    !esUbicacionReservaBloqueo(r.UBICACION) &&
+    !esUbicacionBloqueoSeparado(r.UBICACION)
+  );
+  const bultosMass = mass.reduce((a, b) => a + num(b.BULTOS), 0);
+  const bultosSeparado = separado.reduce((a, b) => a + num(b.BULTOS), 0);
+  const bultosOtras = otras.reduce((a, b) => a + num(b.BULTOS), 0);
+  const bultosActivo = activoProducto.reduce((a, b) => a + b.unact / (b.uxb || 1), 0);
+  const lpnsExtraer = [...mass, ...otras];
+  const ubicacionesExtraer = [...new Set(lpnsExtraer.map(r => limpiar(r.UBICACION) || "PALETERO"))];
+
+  return {
+    bultosMass,
+    bultosSeparado,
+    bultosOtras,
+    bultosActivo,
+    lpnsExtraer,
+    ubicacionesExtraer,
+    estado: bultosMass > 0
+      ? "RETIRAR DE MASS"
+      : bultosOtras > 0
+        ? "REVISAR OTRA UBICACION"
+        : bultosActivo > 0
+          ? "REVISAR ACTIVO"
+          : bultosSeparado > 0
+            ? "YA SEPARADO"
+            : "SIN STOCK OPERATIVO"
+  };
+}
+
 function verBloqueo() {
   const codigos = new Set(dataBloqueo.map(r => normalizar(r.COD_ALT)).filter(Boolean));
-  const porAlt = new Map(dataProductos.map(p => [normalizar(p.CODIGO_ALT), p]));
+  const porAlt = new Map(dataProductos.map(p => [normalizar(p.CODIGO_ALT || p.COD_ALT || p.COD_ALTERNATIVO || p["CODIGO ALTERNATIVO"] || p["Cod Alternat"]), p]));
   const productos = Array.from(codigos).map(alt => {
     const prod = porAlt.get(alt);
     return {
@@ -1660,44 +1876,136 @@ function verBloqueo() {
 
   const codigoSet = new Set(productos.map(p => p.codigo).filter(Boolean));
   const activo = consolidarInventario().filter(r => codigoSet.has(r.codigo));
-  const reserva = lpnsOperativos().filter(r => codigoSet.has(normalizar(r.CODIGO)));
+  const lpnsBloqueados = lpnsOperativos().filter(r => codigoSet.has(normalizar(r.CODIGO)));
+  productos.forEach(p => {
+    p.operativo = p.codigo ? resumenOperativoBloqueado(p.codigo, activo, lpnsBloqueados) : null;
+  });
+  const reserva = lpnsBloqueados.filter(r => esUbicacionReservaBloqueo(r.UBICACION));
+  const separado = lpnsBloqueados.filter(r => esUbicacionBloqueoSeparado(r.UBICACION));
+  const otrasUbicaciones = lpnsBloqueados.filter(r =>
+    !esUbicacionReservaBloqueo(r.UBICACION) &&
+    !esUbicacionBloqueoSeparado(r.UBICACION)
+  );
   const totalActivo = activo.reduce((a, b) => a + b.unact / (b.uxb || 1), 0);
   const totalReserva = reserva.reduce((a, b) => a + num(b.BULTOS), 0);
+  const totalSeparado = separado.reduce((a, b) => a + num(b.BULTOS), 0);
+  const totalOtras = otrasUbicaciones.reduce((a, b) => a + num(b.BULTOS), 0);
 
   document.getElementById("modulo").innerHTML = `
     <section class="kpi-grid compact">
       ${kpi("Bloqueados", fmt(productos.length))}
       ${kpi("Encontrados", fmt(productos.filter(p => p.encontrado).length))}
       ${kpi("Activo BUL", fmt(totalActivo))}
-      ${kpi("Reserva BUL", fmt(totalReserva))}
-      ${kpi("Total operativo", fmt(totalActivo + totalReserva))}
+      ${kpi("Reserva MASS BUL", fmt(totalReserva))}
+      ${kpi("Ya separado BUL", fmt(totalSeparado))}
+      ${kpi("Otras ubic. BUL", fmt(totalOtras), "", totalOtras > 0 ? "warn" : "")}
+      ${kpi("Por retirar", fmt(totalActivo + totalReserva + totalOtras), "activo + MASS + otras")}
     </section>
     <div class="card">
       <div class="section-head">
         <h2>Productos bloqueados</h2>
-        <button onclick="descargarExcel('bloqueo', document.getElementById('modulo').innerHTML)">Excel</button>
+        <div class="filters">
+          <input class="search" id="filtroBloqueo" placeholder="Buscar codigo alt, codigo o descripcion..." oninput="filtrarBloqueo()">
+          <select class="select-filter" id="estadoBloqueo" onchange="filtrarBloqueo()">
+            <option value="todos">Todos</option>
+            <option value="encontrado">Encontrados</option>
+            <option value="noEncontrado">No encontrados</option>
+          </select>
+          <button onclick="copiarTablaVisible('tablaBloqueo')">Copiar</button>
+          <button onclick="exportarTablaVisible('tablaBloqueo', 'bloqueo_visible')">Excel visible</button>
+        </div>
       </div>
-      ${tabla(["Codigo alt", "Codigo", "Descripcion", "Estado"], productos.map(p => `
-        <tr class="${p.encontrado ? "" : "bad"}">
-          <td>${p.alt}</td>
-          <td><strong>${p.codigo || "-"}</strong></td>
-          <td>${p.desc}</td>
-          <td>${p.encontrado ? "OK" : "No encontrado"}</td>
+      ${tablaConId("tablaBloqueo", ["Codigo alt", "Codigo", "Descripcion", "Estado", "LPNs extraer", "Ubicacion extraer", "Bultos extraer", "Separado"], productos.map(p => {
+        const op = p.operativo;
+        const bultosExtraer = op ? op.bultosMass + op.bultosOtras : 0;
+        const clase = !p.encontrado ? "bad" : bultosExtraer > 0 ? "warn" : op?.bultosSeparado > 0 ? "" : "bad";
+        return `
+        <tr class="${clase}" data-estado="${p.encontrado ? "encontrado" : "noEncontrado"}">
+          <td>${htmlSeguro(p.alt)}</td>
+          <td><strong>${htmlSeguro(p.codigo || "-")}</strong></td>
+          <td>${htmlSeguro(p.desc)}</td>
+          <td><strong>${htmlSeguro(p.encontrado ? op.estado : "No encontrado")}</strong></td>
+          <td>${op ? fmt(op.lpnsExtraer.length) : ""}</td>
+          <td>${htmlSeguro(op ? op.ubicacionesExtraer.join(", ") : "")}</td>
+          <td class="number">${op ? fmt(bultosExtraer) : ""}</td>
+          <td>${op ? fmt(op.bultosSeparado) : ""}</td>
         </tr>
-      `))}
+      `}))}
     </div>
     <div class="dashboard-layout">
       <div class="card">
-        <h2>Inventario activo bloqueado</h2>
-        ${tabla(["Codigo", "Descripcion", "Ubicacion", "Unidades", "Bultos"], activo.map(r => `
-          <tr><td>${r.codigo}</td><td>${r.desc}</td><td>${r.ubicacion}</td><td>${fmt(r.unact)}</td><td>${fmt(r.unact / (r.uxb || 1))}</td></tr>
-        `))}
+        <div class="section-head">
+          <h2>Inventario activo bloqueado</h2>
+          <div class="filters">
+            <button onclick="exportarTablaVisible('tablaBloqueoActivo', 'bloqueo_detalle_activo')">Excel detalle activo</button>
+            <button onclick="copiarTablaVisible('tablaBloqueoActivo')">Copiar</button>
+          </div>
+        </div>
+        ${tablaConId("tablaBloqueoActivo", ["Codigo", "Descripcion", "Ubicacion", "Unidades", "Bultos"], activo.map(r => `
+          <tr>
+            <td>${htmlSeguro(r.codigo)}</td>
+            <td>${htmlSeguro(r.desc)}</td>
+            <td>${htmlSeguro(r.ubicacion)}</td>
+            <td>${fmt(r.unact)}</td>
+            <td>${fmt(r.unact / (r.uxb || 1))}</td>
+          </tr>
+        `), "Sin inventario activo para productos bloqueados.")}
       </div>
       <div class="card">
-        <h2>Reserva bloqueada</h2>
-        ${tabla(["Codigo", "Descripcion", "LPN", "Ubicacion", "Bultos"], reserva.map(r => `
-          <tr><td>${normalizar(r.CODIGO)}</td><td>${limpiar(r.DESCRIPCION)}</td><td>${limpiar(r.LPN)}</td><td>${limpiar(r.UBICACION) || "PALETERO"}</td><td>${fmt(num(r.BULTOS))}</td></tr>
-        `))}
+        <div class="section-head">
+          <h2>Reserva bloqueada MASS</h2>
+          <div class="filters">
+            <button onclick="exportarTablaVisible('tablaBloqueoLpns', 'bloqueo_detalle_lpns')">Excel detalle LPNs</button>
+            <button onclick="copiarTablaVisible('tablaBloqueoLpns')">Copiar</button>
+          </div>
+        </div>
+        ${tablaConId("tablaBloqueoLpns", ["Codigo", "Descripcion", "LPN", "Ubicacion", "Bultos"], reserva.map(r => `
+          <tr>
+            <td>${htmlSeguro(normalizar(r.CODIGO))}</td>
+            <td>${htmlSeguro(limpiar(r.DESCRIPCION))}</td>
+            <td>${htmlSeguro(limpiar(r.LPN))}</td>
+            <td>${htmlSeguro(limpiar(r.UBICACION) || "PALETERO")}</td>
+            <td>${fmt(num(r.BULTOS))}</td>
+          </tr>
+        `), "Sin LPNs en reserva MASS para productos bloqueados.")}
+      </div>
+    </div>
+    <div class="dashboard-layout">
+      <div class="card">
+        <div class="section-head">
+          <h2>Ya separado en bloqueo/control</h2>
+          <div class="filters">
+            <button onclick="exportarTablaVisible('tablaBloqueoSeparado', 'bloqueo_ya_separado')">Excel</button>
+            <button onclick="copiarTablaVisible('tablaBloqueoSeparado')">Copiar</button>
+          </div>
+        </div>
+        ${tablaConId("tablaBloqueoSeparado", ["Codigo", "Descripcion", "LPN", "Ubicacion", "Bultos"], separado.map(r => `
+          <tr>
+            <td>${htmlSeguro(normalizar(r.CODIGO))}</td>
+            <td>${htmlSeguro(limpiar(r.DESCRIPCION))}</td>
+            <td>${htmlSeguro(limpiar(r.LPN))}</td>
+            <td>${htmlSeguro(limpiar(r.UBICACION))}</td>
+            <td>${fmt(num(r.BULTOS))}</td>
+          </tr>
+        `), "Sin LPNs ya separados en ubicaciones de bloqueo/control.")}
+      </div>
+      <div class="card">
+        <div class="section-head">
+          <h2>Otras ubicaciones bloqueadas</h2>
+          <div class="filters">
+            <button onclick="exportarTablaVisible('tablaBloqueoOtras', 'bloqueo_otras_ubicaciones')">Excel</button>
+            <button onclick="copiarTablaVisible('tablaBloqueoOtras')">Copiar</button>
+          </div>
+        </div>
+        ${tablaConId("tablaBloqueoOtras", ["Codigo", "Descripcion", "LPN", "Ubicacion", "Bultos"], otrasUbicaciones.map(r => `
+          <tr>
+            <td>${htmlSeguro(normalizar(r.CODIGO))}</td>
+            <td>${htmlSeguro(limpiar(r.DESCRIPCION))}</td>
+            <td>${htmlSeguro(limpiar(r.LPN))}</td>
+            <td>${htmlSeguro(limpiar(r.UBICACION) || "PALETERO")}</td>
+            <td>${fmt(num(r.BULTOS))}</td>
+          </tr>
+        `), "Sin LPNs bloqueados en otras ubicaciones.")}
       </div>
     </div>
   `;

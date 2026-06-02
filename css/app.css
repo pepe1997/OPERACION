@@ -84,6 +84,19 @@ body {
   width: 110px;
 }
 
+.select-filter {
+  min-height: 39px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+}
+
 .login-error {
   min-height: 18px;
   margin-top: 12px;
@@ -274,6 +287,22 @@ button.soft {
 .tabs.slim {
   position: static;
   margin-top: -4px;
+}
+
+.quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+}
+
+.notice span {
+  display: block;
+  margin-top: 5px;
 }
 
 .mode-switch {
@@ -702,16 +731,19 @@ select {
 }
 
 .loading,
-.error-box {
+.error-box,
+.notice {
   padding: 14px 16px;
   border: 1px solid #c9d9df;
   border-radius: 8px;
   background: #edf4f7;
   color: #254a59;
   font-weight: 700;
+  margin-bottom: 14px;
 }
 
-.error-box {
+.error-box,
+.notice.danger {
   border-color: #e8c5c5;
   background: #fbefef;
   color: var(--danger);

@@ -7,6 +7,7 @@ let dataInventario = [];
 let dataUbicaciones = [];
 let dataBloqueo = [];
 let datosListos = false;
+let advertenciasCarga = [];
 
 async function cargarHoja(nombre) {
   const url = `https://opensheet.elk.sh/${SHEET_ID}/${nombre}`;
@@ -33,6 +34,28 @@ function estado(texto) {
   if (el) el.textContent = texto;
 }
 
+function validarColumnas(nombre, data, columnas) {
+  if (!data.length) {
+    advertenciasCarga.push(`${nombre}: hoja vacia o no cargada.`);
+    return;
+  }
+
+  const disponibles = new Set(Object.keys(data[0] || {}));
+  const faltantes = columnas.filter(col => {
+    const alternativas = Array.isArray(col) ? col : [col];
+    return !alternativas.some(alt => disponibles.has(alt));
+  }).map(col => Array.isArray(col) ? col[0] : col);
+  if (faltantes.length) advertenciasCarga.push(`${nombre}: faltan columnas ${faltantes.join(", ")}.`);
+}
+
+function validarDatosBase() {
+  advertenciasCarga = [];
+  validarColumnas("LPNS", dataLPN, ["LPN", "CODIGO", "DESCRIPCION", "UBICACION", "ESTADO", "BULTOS"]);
+  validarColumnas("PRODUCTOS", dataProductos, ["CODIGO", ["CODIGO_ALT", "COD_ALT", "CODIGO ALTERNATIVO", "Cod Alternat"]]);
+  validarColumnas("PEDIDO", dataPedido, ["PRODUCTO"]);
+  validarColumnas("INV_ACTIVO", dataInventario, ["PRODUCTO", "UBICACION", "UNACT"]);
+}
+
 async function cargarDatos() {
   datosListos = false;
   estado("Cargando hojas base...");
@@ -52,9 +75,10 @@ async function cargarDatos() {
   dataInventario = inventario;
   dataUbicaciones = ubicaciones;
   dataBloqueo = bloqueo;
+  validarDatosBase();
   datosListos = true;
 
-  estado(`LPNS ${lpns.length} | Productos ${productos.length} | Pedido ${pedido.length} | INV ${inventario.length}`);
+  estado(`LPNS ${lpns.length} | Productos ${productos.length} | Pedido ${pedido.length} | INV ${inventario.length}${advertenciasCarga.length ? " | Revisar columnas" : ""}`);
 }
 
 async function iniciarAplicacion() {
@@ -75,10 +99,13 @@ async function recargarDatos() {
 function mostrarError(error) {
   console.error(error);
   estado("Error de carga");
+  const mensaje = typeof htmlSeguro === "function"
+    ? htmlSeguro(error.message || error)
+    : String(error.message || error || "");
   document.getElementById("modulo").innerHTML = `
     <div class="error-box">
       <strong>No se pudieron cargar los datos.</strong>
-      <p>${error.message || error}</p>
+      <p>${mensaje}</p>
       <button onclick="recargarDatos()">Intentar nuevamente</button>
     </div>
   `;
