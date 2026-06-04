@@ -3,17 +3,18 @@
 }
 
 :root {
-  --bg: #f4f6f8;
+  --bg: #eef2f5;
   --surface: #ffffff;
-  --soft: #f8fafc;
-  --line: #d8e0e8;
-  --text: #172033;
-  --muted: #64748b;
-  --nav: #182230;
-  --accent: #315f72;
-  --success: #2f6f4e;
-  --warning: #9a6a1d;
-  --danger: #a33d3d;
+  --soft: #f6f8fa;
+  --line: #cfd8e3;
+  --text: #162235;
+  --muted: #66758a;
+  --nav: #111827;
+  --accent: #24566b;
+  --accent-strong: #183b4b;
+  --success: #2d6b4f;
+  --warning: #a06916;
+  --danger: #aa3939;
 }
 
 body {
@@ -32,7 +33,9 @@ body {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: linear-gradient(135deg, #182230, #315f72);
+  background:
+    linear-gradient(135deg, rgba(17, 24, 39, .96), rgba(36, 86, 107, .94)),
+    repeating-linear-gradient(90deg, rgba(255,255,255,.08) 0 1px, transparent 1px 72px);
 }
 
 .login-card {
@@ -44,14 +47,15 @@ body {
 }
 
 .brand-mark {
-  width: 44px;
+  width: 58px;
   height: 44px;
   display: grid;
   place-items: center;
   border-radius: 8px;
-  background: var(--accent);
+  background: var(--accent-strong);
   color: white;
   font-weight: 800;
+  letter-spacing: .5px;
 }
 
 .login-card h1 {
@@ -112,10 +116,11 @@ body {
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  padding: 14px 20px;
-  border-bottom: 1px solid var(--line);
-  background: rgba(255,255,255,.94);
+  padding: 13px 20px;
+  border-bottom: 1px solid #203246;
+  background: rgba(17, 24, 39, .96);
   backdrop-filter: blur(10px);
+  color: white;
 }
 
 .topbar strong {
@@ -124,7 +129,7 @@ body {
 }
 
 .topbar span {
-  color: var(--muted);
+  color: #b9c6d4;
   font-size: 12px;
 }
 
@@ -143,10 +148,10 @@ body {
 
 .user-pill {
   padding: 8px 10px;
-  border: 1px solid var(--line);
+  border: 1px solid #3d4d61;
   border-radius: 999px;
-  background: var(--soft);
-  color: var(--text) !important;
+  background: #243244;
+  color: white !important;
   font-weight: 700;
 }
 
@@ -160,7 +165,7 @@ body {
   border-radius: 8px;
   background: white;
   padding: 20px;
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.06);
 }
 
 .subcard {
@@ -372,9 +377,11 @@ button.soft {
   gap: 18px;
   margin-bottom: 16px;
   padding: 22px;
-  border: 1px solid var(--line);
+  border: 1px solid #203246;
   border-radius: 8px;
-  background: #172033;
+  background:
+    linear-gradient(90deg, #111827, #183b4b 68%, #24566b),
+    repeating-linear-gradient(90deg, rgba(255,255,255,.08) 0 1px, transparent 1px 58px);
   color: white;
 }
 
@@ -386,6 +393,22 @@ button.soft {
 .hero-dashboard h2 {
   margin: 4px 0 6px;
   font-size: 30px;
+}
+
+.module-head {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+
+.module-head h1 {
+  margin: 0 0 4px;
+  color: #111827;
+}
+
+.module-head p {
+  margin: 0;
+  max-width: 760px;
 }
 
 .signal-grid {

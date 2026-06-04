@@ -1,6 +1,7 @@
 let estadoAntiguos = JSON.parse(localStorage.getItem("operaciones_estadoAntiguos") || "{}");
 let modoAntiguos = "UND";
 let ubicacionReservaActiva = "";
+let detallePuntosControl = new Map();
 
 function limpiar(valor) {
   if (valor === null || valor === undefined) return "";
@@ -107,6 +108,16 @@ function ordenarUbicacion(a, b) {
   const pa = parse(a);
   const pb = parse(b);
   return pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2] || pa[3] - pb[3];
+}
+
+function pasilloMass(ubicacion) {
+  const partes = limpiar(ubicacion).toUpperCase().split("-");
+  if (partes[0] !== "MASS" || !partes[1]) return "";
+  return limpiar(partes[1]).padStart(2, "0");
+}
+
+function esMassPasillo10(ubicacion) {
+  return pasilloMass(ubicacion) === "10";
 }
 
 function kpi(label, value, note = "", clase = "") {
@@ -271,6 +282,14 @@ function consolidarInventario() {
   }).sort((a, b) => ordenarUbicacion(a.ubicacion, b.ubicacion));
 }
 
+function inventarioComparable() {
+  return consolidarInventario().filter(r => !esMassPasillo10(r.ubicacion));
+}
+
+function inventarioPasillo10() {
+  return consolidarInventario().filter(r => esMassPasillo10(r.ubicacion) && r.unact > 0);
+}
+
 function estadoSemaforo(valor, amarillo, rojo, inverso = false) {
   if (inverso) {
     if (valor >= rojo) return "ok";
@@ -296,7 +315,7 @@ function resumenOperaciones() {
   const lpn = resumenLpn();
   const antiguos = calcularLpnsAntiguos();
   const puntos = calcularPuntosControl().filter(r => r.zona !== "MASS");
-  const inv = consolidarInventario();
+  const inv = inventarioComparable();
   const saturadas = inv.filter(x => x.estado === "Saturado").length;
   const libera = inv.filter(x => x.estado === "Libera").length;
   const dinamicasLibres = dataUbicaciones.filter(x => tipoUbicacion(x) === "DINAMICA" && (!normalizar(x.PRODUCTO) || normalizar(x.PRODUCTO) === "-----------")).length;
@@ -366,6 +385,152 @@ function cargaPasillosOperativa(resumen) {
   return Array.from(mapa.values()).sort((a, b) => String(a.pasillo).localeCompare(String(b.pasillo))).slice(0, 16);
 }
 
+function codigoAltBloqueo(row) {
+  return normalizar(row.COD_ALT || row.COD_ALTERNATIVO || row.CODIGO_ALT || row.ALTERNATIVO);
+}
+
+function codigosBloqueoDetallados() {
+  const porAlt = new Map(dataProductos.map(p => [
+    normalizar(p.CODIGO_ALT || p.COD_ALT || p.COD_ALTERNATIVO || p["CODIGO ALTERNATIVO"] || p["Cod Alternat"]),
+    p
+  ]));
+
+  return dataBloqueo.map(b => {
+    const alt = codigoAltBloqueo(b);
+    const prod = porAlt.get(alt);
+    return {
+      alt,
+      codigo: normalizar(prod?.CODIGO),
+      desc: prod?.DESCRIPCION || limpiar(b.DESCRIPCION),
+      encontrado: Boolean(prod)
+    };
+  });
+}
+
+function alertasGenerales() {
+  const antiguosCriticos = calcularLpnsAntiguos().filter(r => r.antiguedad >= 7 && r.estado !== "HECHO");
+  const puntosCriticos = calcularPuntosControl().filter(r => r.zona !== "MASS" && r.antiguedad >= 7);
+  const bultosPuntosCriticos = puntosCriticos.reduce((a, b) => a + b.bultos, 0);
+  const pasillo10Stock = inventarioPasillo10();
+  const pasillo10 = reportePasillo10NoOperativo();
+  const bloqueados = codigosProductoBloqueados();
+  const bloqueadosActivo = inventarioComparable().filter(r => bloqueados.has(r.codigo) && r.unact > 0);
+  const bloqueadosSeteados = ubicacionesSeteadasBloqueadas(bloqueados);
+  const sinUbicacion = productosSinUbicacionActivo();
+  const noEncontradosBloqueo = codigosBloqueoDetallados().filter(r => r.alt && !r.encontrado);
+  const filas = [];
+
+  (advertenciasCarga || []).forEach(msg => filas.push({
+    prioridad: "ALTA",
+    alerta: "Carga de datos",
+    detalle: msg,
+    cantidad: 1,
+    accion: "Revisar Diagnostico",
+    modulo: "Diagnostico",
+    clase: "bad"
+  }));
+
+  if (bloqueadosActivo.length) filas.push({
+    prioridad: "ALTA",
+    alerta: "Bloqueados con stock activo",
+    detalle: `${fmt(new Set(bloqueadosActivo.map(r => r.codigo)).size)} productos tienen stock en activo`,
+    cantidad: bloqueadosActivo.reduce((a, b) => a + b.unact / (b.uxb || 1), 0),
+    accion: "Revisar Bloqueo",
+    modulo: "Bloqueo",
+    clase: "bad"
+  });
+
+  if (bloqueadosSeteados.length) filas.push({
+    prioridad: "ALTA",
+    alerta: "Bloqueados seteados",
+    detalle: "Productos bloqueados aun figuran seteados en ubicaciones activas",
+    cantidad: bloqueadosSeteados.length,
+    accion: "Descargar detalle en Bloqueo",
+    modulo: "Bloqueo",
+    clase: "bad"
+  });
+
+  if (pasillo10.length) filas.push({
+    prioridad: "ALTA",
+    alerta: "MASS-10 no operativo",
+    detalle: `${fmt(pasillo10Stock.length)} ubicaciones con stock y/o ubicaciones seteadas`,
+    cantidad: pasillo10.length,
+    accion: "Exportar MASS-10",
+    modulo: "Inventario/Bloqueo",
+    clase: "bad"
+  });
+
+  if (antiguosCriticos.length) filas.push({
+    prioridad: "MEDIA",
+    alerta: "LPNs antiguos +7",
+    detalle: "LPNs pendientes con antiguedad critica",
+    cantidad: antiguosCriticos.length,
+    accion: "Atender LPNs antiguos",
+    modulo: "LPNs antiguos",
+    clase: "warn"
+  });
+
+  if (bultosPuntosCriticos) filas.push({
+    prioridad: "MEDIA",
+    alerta: "Puntos control +7",
+    detalle: "Bultos en ubicaciones de control con antiguedad critica",
+    cantidad: bultosPuntosCriticos,
+    accion: "Revisar puntos control",
+    modulo: "Puntos control",
+    clase: "warn"
+  });
+
+  if (sinUbicacion.length) filas.push({
+    prioridad: "MEDIA",
+    alerta: "Productos sin activo",
+    detalle: "Productos operativos sin ubicacion activa/permanente util",
+    cantidad: sinUbicacion.length,
+    accion: "Revisar Slotting",
+    modulo: "Slotting",
+    clase: "warn"
+  });
+
+  if (noEncontradosBloqueo.length) filas.push({
+    prioridad: "MEDIA",
+    alerta: "Bloqueo no encontrado",
+    detalle: "Codigos alternativos bloqueados sin match en PRODUCTOS",
+    cantidad: noEncontradosBloqueo.length,
+    accion: "Corregir maestro PRODUCTOS",
+    modulo: "Bloqueo",
+    clase: "warn"
+  });
+
+  return filas;
+}
+
+function panelAlertasGenerales() {
+  const data = alertasGenerales();
+  return `
+    <section class="card">
+      <div class="section-head">
+        <div>
+          <h2>Alertas generales</h2>
+          <span class="muted-note">${fmt(data.length)} alertas accionables detectadas</span>
+        </div>
+        <div class="filters">
+          <button onclick="verDiagnostico()">Diagnostico</button>
+          <button onclick="exportarTablaVisible('tablaAlertasGenerales', 'alertas_generales')">Excel</button>
+        </div>
+      </div>
+      ${tablaConId("tablaAlertasGenerales", ["Prioridad", "Alerta", "Detalle", "Cantidad", "Accion", "Modulo"], data.map(r => `
+        <tr class="${r.clase}">
+          <td><strong>${htmlSeguro(r.prioridad)}</strong></td>
+          <td>${htmlSeguro(r.alerta)}</td>
+          <td>${htmlSeguro(r.detalle)}</td>
+          <td class="number">${fmt(r.cantidad)}</td>
+          <td>${htmlSeguro(r.accion)}</td>
+          <td>${htmlSeguro(r.modulo)}</td>
+        </tr>
+      `), "Sin alertas criticas con la data actual.")}
+    </section>
+  `;
+}
+
 function barrasPasillo(data) {
   const max = Math.max(...data.map(x => Math.max(x.bultos, x.slotting, x.antiguos, x.dinamicas)), 1);
   return `
@@ -399,9 +564,9 @@ function verDashboard() {
     ` : ""}
     <section class="hero-dashboard">
       <div>
-        <span>Panel visual</span>
-        <h2>Control operativo</h2>
-        <p>Lectura rapida de LPNs, puntos de control, slotting, inventario y bloqueo.</p>
+        <span>ANC Logistica</span>
+        <h2>Torre de control operativa</h2>
+        <p>Prioridades del dia para almacen, inventario, ubicaciones y bloqueo.</p>
       </div>
       <button onclick="verGerencia()">Resumen gerencia</button>
     </section>
@@ -416,12 +581,16 @@ function verDashboard() {
     </section>
 
     <section class="quick-actions">
+      <button onclick="verBuscadorGlobal()">Buscador global</button>
+      <button onclick="verDiagnostico()">Diagnostico data</button>
       <button onclick="verLpnsAntiguos()">Ver antiguos +7</button>
       <button onclick="verPuntosControl()">Ver puntos control</button>
       <button onclick="verBloqueo()">Ver bloqueo</button>
       <button onclick="verSlotting()">Ver slotting</button>
       <button onclick="verInventario()">Ver inventario</button>
     </section>
+
+    ${panelAlertasGenerales()}
 
     <section class="dashboard-layout">
       <div class="card">
@@ -506,6 +675,253 @@ function verGerencia() {
       </section>
     </section>
   `;
+}
+
+function columnasData(data) {
+  return Array.from(new Set((data || []).flatMap(r => Object.keys(r || {})))).sort();
+}
+
+function contarDuplicados(valores) {
+  const vistos = new Set();
+  const duplicados = new Set();
+  valores.filter(Boolean).forEach(v => {
+    if (vistos.has(v)) duplicados.add(v);
+    vistos.add(v);
+  });
+  return duplicados.size;
+}
+
+function filasDiagnosticoData() {
+  const bloqueadosDet = codigosBloqueoDetallados();
+  const problemas = [];
+  const agregar = (origen, tipo, detalle, cantidad, severidad = "MEDIA") => {
+    if (!cantidad) return;
+    problemas.push({ origen, tipo, detalle, cantidad, severidad, clase: severidad === "ALTA" ? "bad" : "warn" });
+  };
+
+  (advertenciasCarga || []).forEach(msg => agregar("Carga", "Columnas/hojas", msg, 1, "ALTA"));
+  agregar("LPNS", "LPN vacio", "Filas sin LPN", dataLPN.filter(r => !limpiar(r.LPN)).length, "ALTA");
+  agregar("LPNS", "Codigo vacio", "Filas sin CODIGO", dataLPN.filter(r => !normalizar(r.CODIGO)).length, "ALTA");
+  agregar("LPNS", "Ubicacion vacia", "LPNs operativos en paletero o sin ubicacion", lpnsOperativos().filter(r => !limpiar(r.UBICACION)).length, "MEDIA");
+  agregar("LPNS", "Bultos invalidos", "Filas con BULTOS menor o igual a cero", dataLPN.filter(r => num(r.BULTOS) <= 0).length, "MEDIA");
+  agregar("PRODUCTOS", "Codigo duplicado", "Codigos repetidos en maestro de productos", contarDuplicados(dataProductos.map(r => normalizar(r.CODIGO))), "MEDIA");
+  agregar("PRODUCTOS", "Codigo vacio", "Filas sin CODIGO", dataProductos.filter(r => !normalizar(r.CODIGO)).length, "ALTA");
+  agregar("PEDIDO", "Producto vacio", "Filas sin PRODUCTO", dataPedido.filter(r => !normalizar(r.PRODUCTO)).length, "MEDIA");
+  agregar("INV_ACTIVO", "Codigo vacio", "Filas sin PRODUCTO", dataInventario.filter(r => !normalizar(r.PRODUCTO)).length, "ALTA");
+  agregar("INV_ACTIVO", "Ubicacion vacia", "Filas sin UBICACION", dataInventario.filter(r => !limpiar(r.UBICACION)).length, "ALTA");
+  agregar("INV_ACTIVO", "Stock MASS-10", "Stock ubicado en pasillo no operativo MASS-10", inventarioPasillo10().length, "ALTA");
+  agregar("UBICACION", "MASS-10 seteado", "Ubicaciones seteadas o con producto en pasillo no operativo", reportePasillo10NoOperativo().filter(r => r.origen === "MAESTRO UBICACIONES").length, "ALTA");
+  agregar("BLOQUEO", "Alternativo no encontrado", "Codigos alternativos de bloqueo sin match en PRODUCTOS", bloqueadosDet.filter(r => r.alt && !r.encontrado).length, "MEDIA");
+  agregar("BLOQUEO", "Alternativo vacio", "Filas de bloqueo sin codigo alternativo", bloqueadosDet.filter(r => !r.alt).length, "ALTA");
+
+  return problemas;
+}
+
+function verDiagnostico() {
+  const hojas = [
+    { nombre: "LPNS", data: dataLPN, clave: "LPN" },
+    { nombre: "PRODUCTOS", data: dataProductos, clave: "CODIGO" },
+    { nombre: "PEDIDO", data: dataPedido, clave: "PRODUCTO" },
+    { nombre: "INV_ACTIVO", data: dataInventario, clave: "PRODUCTO" },
+    { nombre: "UBICACION", data: dataUbicaciones, clave: "MASCARA" },
+    { nombre: "BLOQUEO", data: dataBloqueo, clave: "COD_ALT" }
+  ];
+  const problemas = filasDiagnosticoData();
+  const totalFilas = hojas.reduce((a, b) => a + b.data.length, 0);
+  const altas = problemas.filter(p => p.severidad === "ALTA").length;
+
+  document.getElementById("modulo").innerHTML = `
+    <div class="section-head">
+      <div>
+        <h2>Diagnostico de data</h2>
+        <p class="muted-note">Revision rapida de hojas, columnas y datos que pueden distorsionar los reportes.</p>
+      </div>
+      <div class="filters">
+        <button onclick="recargarDatos()">Actualizar data</button>
+        <button onclick="exportarTablaVisible('tablaDiagnosticoProblemas', 'diagnostico_problemas')">Excel problemas</button>
+      </div>
+    </div>
+    <section class="kpi-grid compact">
+      ${kpi("Filas totales", fmt(totalFilas))}
+      ${kpi("Hojas", fmt(hojas.length))}
+      ${kpi("Problemas", fmt(problemas.length), "", problemas.length ? "warn" : "")}
+      ${kpi("Criticos", fmt(altas), "", altas ? "danger" : "")}
+      ${kpi("Advertencias carga", fmt((advertenciasCarga || []).length), "", (advertenciasCarga || []).length ? "danger" : "")}
+    </section>
+    <section class="dashboard-layout">
+      <div class="card">
+        <div class="section-head">
+          <h2>Hojas cargadas</h2>
+          <button onclick="exportarTablaVisible('tablaDiagnosticoHojas', 'diagnostico_hojas')">Excel</button>
+        </div>
+        ${tablaConId("tablaDiagnosticoHojas", ["Hoja", "Filas", "Columnas", "Columna clave", "Vacios clave"], hojas.map(h => {
+          const cols = columnasData(h.data);
+          const vacios = h.data.filter(r => !limpiar(r[h.clave])).length;
+          return `
+            <tr class="${!h.data.length || vacios ? "warn" : ""}">
+              <td><strong>${htmlSeguro(h.nombre)}</strong></td>
+              <td>${fmt(h.data.length)}</td>
+              <td>${fmt(cols.length)}</td>
+              <td>${htmlSeguro(h.clave)}</td>
+              <td>${fmt(vacios)}</td>
+            </tr>
+          `;
+        }))}
+      </div>
+      <div class="card">
+        <div class="section-head">
+          <h2>Problemas detectados</h2>
+          <button onclick="copiarTablaVisible('tablaDiagnosticoProblemas')">Copiar</button>
+        </div>
+        ${tablaConId("tablaDiagnosticoProblemas", ["Severidad", "Origen", "Tipo", "Detalle", "Cantidad"], problemas.map(p => `
+          <tr class="${p.clase}">
+            <td><strong>${htmlSeguro(p.severidad)}</strong></td>
+            <td>${htmlSeguro(p.origen)}</td>
+            <td>${htmlSeguro(p.tipo)}</td>
+            <td>${htmlSeguro(p.detalle)}</td>
+            <td class="number">${fmt(p.cantidad)}</td>
+          </tr>
+        `), "No se detectaron problemas relevantes.")}
+      </div>
+    </section>
+  `;
+}
+
+function coincideBusqueda(row, q, campos) {
+  if (!q) return false;
+  const texto = campos.map(c => limpiar(row[c])).join(" ").toLowerCase();
+  return texto.includes(q);
+}
+
+function resultadosBusquedaGlobal(q) {
+  const query = limpiar(q).toLowerCase();
+  if (query.length < 2) return [];
+  const rows = [];
+  const agregar = item => rows.push(item);
+
+  dataLPN.forEach(r => {
+    if (!coincideBusqueda(r, query, ["LPN", "CODIGO", "DESCRIPCION", "UBICACION", "ESTADO"])) return;
+    agregar({
+      origen: "LPNS",
+      codigo: normalizar(r.CODIGO),
+      referencia: limpiar(r.LPN),
+      descripcion: limpiar(r.DESCRIPCION),
+      ubicacion: limpiar(r.UBICACION) || "PALETERO",
+      cantidad: num(r.BULTOS),
+      estado: limpiar(r.ESTADO)
+    });
+  });
+
+  inventarioComparable().forEach(r => {
+    const texto = [r.codigo, r.desc, r.ubicacion, r.estado].join(" ").toLowerCase();
+    if (!texto.includes(query)) return;
+    agregar({
+      origen: "INV_ACTIVO",
+      codigo: r.codigo,
+      referencia: "-",
+      descripcion: r.desc,
+      ubicacion: r.ubicacion,
+      cantidad: r.unact,
+      estado: r.estado
+    });
+  });
+
+  dataProductos.forEach(r => {
+    if (!coincideBusqueda(r, query, ["CODIGO", "CODIGO_ALT", "COD_ALT", "CODIGO ALTERNATIVO", "Cod Alternat", "DESCRIPCION", "JERARQUIA1"])) return;
+    agregar({
+      origen: "PRODUCTOS",
+      codigo: normalizar(r.CODIGO),
+      referencia: normalizar(r.CODIGO_ALT || r.COD_ALT || r.COD_ALTERNATIVO || r["CODIGO ALTERNATIVO"] || r["Cod Alternat"]),
+      descripcion: limpiar(r.DESCRIPCION),
+      ubicacion: "-",
+      cantidad: "",
+      estado: limpiar(r.JERARQUIA1 || "MAESTRO")
+    });
+  });
+
+  dataPedido.forEach(r => {
+    if (!coincideBusqueda(r, query, ["PRODUCTO", "DESCRIPCION"])) return;
+    agregar({
+      origen: "PEDIDO",
+      codigo: normalizar(r.PRODUCTO),
+      referencia: "-",
+      descripcion: limpiar(r.DESCRIPCION),
+      ubicacion: "-",
+      cantidad: num(campo(r, ["BULTOS_PEDIDO", "BULTOS_REAL", "CANTIDAD", "UND"])),
+      estado: "PEDIDO"
+    });
+  });
+
+  dataUbicaciones.forEach(r => {
+    if (!coincideBusqueda(r, query, ["MASCARA", "UBICACION", "PRODUCTO", "TIPO_UBICACION", "TIPO", "TIPOUBICACION"])) return;
+    agregar({
+      origen: "UBICACION",
+      codigo: normalizar(r.PRODUCTO),
+      referencia: tipoUbicacion(r),
+      descripcion: limpiar(r.DESCRIPCION),
+      ubicacion: limpiar(r.MASCARA || r.UBICACION),
+      cantidad: "",
+      estado: esMassPasillo10(r.MASCARA || r.UBICACION) ? "MASS-10 NO OPERATIVO" : "MAESTRO UBICACION"
+    });
+  });
+
+  dataBloqueo.forEach(r => {
+    if (!coincideBusqueda(r, query, ["COD_ALT", "COD_ALTERNATIVO", "CODIGO_ALT", "ALTERNATIVO", "DESCRIPCION"])) return;
+    agregar({
+      origen: "BLOQUEO",
+      codigo: "-",
+      referencia: codigoAltBloqueo(r),
+      descripcion: limpiar(r.DESCRIPCION),
+      ubicacion: "-",
+      cantidad: "",
+      estado: "BLOQUEADO"
+    });
+  });
+
+  return rows.slice(0, 500);
+}
+
+function verBuscadorGlobal() {
+  document.getElementById("modulo").innerHTML = `
+    <div class="section-head">
+      <div>
+        <h2>Buscador global</h2>
+        <p class="muted-note">Busca por codigo, codigo alternativo, LPN, ubicacion o descripcion en todas las hojas.</p>
+      </div>
+      <div class="filters">
+        <button onclick="exportarTablaVisible('tablaBusquedaGlobal', 'busqueda_global')">Excel visible</button>
+        <button onclick="copiarTablaVisible('tablaBusquedaGlobal')">Copiar</button>
+      </div>
+    </div>
+    <section class="card">
+      <input class="search" id="filtroGlobal" placeholder="Buscar codigo, LPN, ubicacion o descripcion..." oninput="renderBusquedaGlobal()">
+      <div id="busquedaKpis"></div>
+      <div id="busquedaResultados"></div>
+    </section>
+  `;
+  renderBusquedaGlobal();
+}
+
+function renderBusquedaGlobal() {
+  const q = limpiar(document.getElementById("filtroGlobal")?.value);
+  const data = resultadosBusquedaGlobal(q);
+  const origenes = new Set(data.map(r => r.origen)).size;
+  const destinoKpis = document.getElementById("busquedaKpis");
+  const destino = document.getElementById("busquedaResultados");
+  if (!destinoKpis || !destino) return;
+
+  destinoKpis.innerHTML = `<section class="kpi-grid compact">${kpi("Resultados", fmt(data.length), q.length < 2 ? "minimo 2 caracteres" : "")}${kpi("Origenes", fmt(origenes))}${kpi("Limite", "500", "filas visibles")}</section>`;
+  destino.innerHTML = tablaConId("tablaBusquedaGlobal", ["Origen", "Codigo", "Referencia", "Descripcion", "Ubicacion", "Cantidad", "Estado"], data.map(r => `
+    <tr class="${r.estado.includes("BLOQUEADO") || r.estado.includes("MASS-10") ? "bad" : ""}">
+      <td><strong>${htmlSeguro(r.origen)}</strong></td>
+      <td>${htmlSeguro(r.codigo)}</td>
+      <td>${htmlSeguro(r.referencia)}</td>
+      <td>${htmlSeguro(r.descripcion)}</td>
+      <td>${htmlSeguro(r.ubicacion)}</td>
+      <td class="number">${r.cantidad === "" ? "" : fmt(r.cantidad)}</td>
+      <td>${htmlSeguro(r.estado)}</td>
+    </tr>
+  `), q.length < 2 ? "Escribe al menos 2 caracteres para buscar." : "Sin resultados para la busqueda.");
 }
 
 function barra(label, value, total) {
@@ -597,7 +1013,7 @@ function productosReservaActivo(q = "") {
     });
 
   const activo = new Map();
-  consolidarInventario().forEach(r => {
+  inventarioComparable().forEach(r => {
     if (!r.codigo || r.unact <= 0) return;
     if (!activo.has(r.codigo)) {
       activo.set(r.codigo, {
@@ -821,7 +1237,7 @@ function exportarReservaMassExcel() {
 
 function calcularLpnsAntiguos() {
   const mapaInv = new Map();
-  consolidarInventario().forEach(i => {
+  inventarioComparable().forEach(i => {
     if (!mapaInv.has(i.codigo)) mapaInv.set(i.codigo, []);
     mapaInv.get(i.codigo).push(i);
   });
@@ -953,10 +1369,12 @@ function verPuntosControl() {
       <div class="filters">
         <input class="search" id="filtroControl" placeholder="Buscar zona, ubicacion, producto, LPN o descripcion..." oninput="renderPuntosControl()">
         <button onclick="exportarControlExcel()">Excel</button>
+        <button onclick="exportarDetallePuntosControlGeneral()">Excel detalle general</button>
       </div>
     </div>
     <div id="controlKpis"></div>
     <div id="controlDashboard"></div>
+    <div id="modalPuntoControl" class="modal-backdrop" hidden></div>
   `;
   renderPuntosControl();
 }
@@ -1023,14 +1441,18 @@ function totalBucketControl(data, key) {
   return data.filter(r => r.bucket === key).reduce((a, b) => a + b.bultos, 0);
 }
 
-function filaControl(zona, ubicacion, data, clase = "") {
+function filaControl(zona, ubicacion, data, clase = "", detalleKey = "") {
   const total = data.reduce((a, b) => a + b.bultos, 0);
+  const botonDetalle = detalleKey
+    ? `<button class="compact" onclick="abrirDetallePuntoControl(${argumentoSeguro(detalleKey)})">Ver</button>`
+    : "";
   return `
     <tr class="${clase}">
-      <td class="${zona ? "zone-cell" : ""}">${zona}</td>
-      <td>${ubicacion}</td>
+      <td class="${zona ? "zone-cell" : ""}">${htmlSeguro(zona)}</td>
+      <td>${htmlSeguro(ubicacion)}</td>
       ${bucketsControl.map(b => `<td class="number age-cell">${fmt(totalBucketControl(data, b.key))}</td>`).join("")}
       <td class="number age-total">${fmt(total)}</td>
+      <td>${botonDetalle}</td>
     </tr>
   `;
 }
@@ -1077,6 +1499,7 @@ function renderPuntosControl() {
   const resumenMass = Array.from(massPasillos.values()).sort((a, b) => Number(a.pasillo) - Number(b.pasillo));
 
   const rows = [];
+  detallePuntosControl = new Map();
   Array.from(zonasMap.entries())
     .sort((a, b) => ordenZonaControl(a[0]) - ordenZonaControl(b[0]) || a[0].localeCompare(b[0]))
     .forEach(([zona, ubicaciones]) => {
@@ -1084,7 +1507,9 @@ function renderPuntosControl() {
       let totalZona = [];
       ubicacionesOrdenadas.forEach(([ubicacion, arr], index) => {
         totalZona = totalZona.concat(arr);
-        rows.push(filaControl(index === 0 ? zona : "", ubicacion, arr));
+        const detalleKey = `${zona}|${ubicacion}`;
+        detallePuntosControl.set(detalleKey, { zona, ubicacion, data: arr });
+        rows.push(filaControl(index === 0 ? zona : "", ubicacion, arr, "", detalleKey));
       });
       rows.push(filaControl("", "Total", totalZona, "total-row"));
     });
@@ -1115,6 +1540,7 @@ function renderPuntosControl() {
               <th>Ubicacion</th>
               ${bucketsControl.map(b => `<th>${b.label}</th>`).join("")}
               <th>Total</th>
+              <th>Ver detalle</th>
             </tr>
           </thead>
           <tbody>${rows.join("")}</tbody>
@@ -1159,10 +1585,129 @@ function renderPuntosControl() {
   `;
 }
 
+function detallePuntoControlFilas(data) {
+  const activoPorProducto = new Map();
+  inventarioComparable().forEach(r => {
+    if (!activoPorProducto.has(r.codigo)) activoPorProducto.set(r.codigo, []);
+    activoPorProducto.get(r.codigo).push(r);
+  });
+
+  return data
+    .slice()
+    .sort((a, b) => b.antiguedad - a.antiguedad || b.bultos - a.bultos)
+    .map(r => {
+      const activo = activoPorProducto.get(r.codigo) || [];
+      const ubicacionActivo = activo.length
+        ? activo.map(a => a.ubicacion).sort(ordenarUbicacion).join(", ")
+        : "SIN UBICACION ACTIVA";
+      const disponibleUnd = activo.reduce((acc, a) => acc + num(a.disponible), 0);
+      const disponibleBul = activo.reduce((acc, a) => acc + (num(a.disponible) / (a.uxb || 1)), 0);
+      return {
+        ...r,
+        ubicacionActivo,
+        disponibleUnd,
+        disponibleBul
+      };
+    });
+}
+
+function abrirDetallePuntoControl(detalleKey) {
+  const detalle = detallePuntosControl.get(detalleKey);
+  const destino = document.getElementById("modalPuntoControl");
+  if (!destino) return;
+
+  if (!detalle) {
+    destino.innerHTML = `<div class="modal-card"><button class="ghost" onclick="cerrarDetallePuntoControl()">Cerrar</button><p>Sin detalle para mostrar.</p></div>`;
+    destino.hidden = false;
+    return;
+  }
+
+  const rows = detallePuntoControlFilas(detalle.data);
+  const totalBultos = rows.reduce((a, b) => a + b.bultos, 0);
+  destino.innerHTML = `
+    <div class="modal-card">
+      <div class="section-head">
+        <div>
+          <h2>${htmlSeguro(detalle.ubicacion)}</h2>
+          <p class="muted-note">${htmlSeguro(detalle.zona)} | ${fmt(rows.length)} LPNs | ${fmt(totalBultos)} bultos</p>
+        </div>
+        <div class="filters">
+          <button onclick="exportarTablaVisible('tablaDetallePuntoControl', 'detalle_punto_control')">Excel detalle</button>
+          <button onclick="copiarTablaVisible('tablaDetallePuntoControl')">Copiar</button>
+          <button class="ghost" onclick="cerrarDetallePuntoControl()">Cerrar</button>
+        </div>
+      </div>
+      ${tablaConId("tablaDetallePuntoControl", ["Ubicacion", "LPN", "Codigo", "Descripcion", "Stock", "Ubicacion activo", "Disp activo UND", "Disp activo BUL", "Antiguedad dias"], rows.map(r => `
+        <tr class="${r.antiguedad >= 7 ? "bad" : r.antiguedad >= 3 ? "warn" : ""}">
+          <td>${htmlSeguro(r.ubicacion)}</td>
+          <td><strong>${htmlSeguro(r.lpn)}</strong></td>
+          <td>${htmlSeguro(r.codigo)}</td>
+          <td>${htmlSeguro(r.desc)}</td>
+          <td class="number">${fmt(r.bultos)}</td>
+          <td>${htmlSeguro(r.ubicacionActivo || "SIN ACTIVO")}</td>
+          <td>${fmt(r.disponibleUnd)}</td>
+          <td>${fmt(r.disponibleBul)}</td>
+          <td>${fmt(r.antiguedad)}</td>
+        </tr>
+      `), "Sin LPNs para esta ubicacion.")}
+    </div>
+  `;
+  destino.hidden = false;
+}
+
+function cerrarDetallePuntoControl() {
+  const destino = document.getElementById("modalPuntoControl");
+  if (!destino) return;
+  destino.hidden = true;
+  destino.innerHTML = "";
+}
+
 function exportarControlExcel() {
   const tablaControl = document.getElementById("tablaPuntosControl");
   if (!tablaControl) return alert("No hay tabla para exportar");
   descargarExcel("puntos-control", tablaControl.outerHTML);
+}
+
+function exportarDetallePuntosControlGeneral() {
+  const q = limpiar(document.getElementById("filtroControl")?.value).toLowerCase();
+  const data = calcularPuntosControl().filter(r =>
+    r.zona !== "MASS" &&
+    (!q || [r.zona, r.ubicacion, r.lpn, r.codigo, r.desc].join(" ").toLowerCase().includes(q))
+  );
+  const rows = detallePuntoControlFilas(data);
+
+  if (!rows.length) return alert("No hay detalle para exportar");
+
+  const html = `
+    <table border="1">
+      <tr>
+        <th>UBICACION</th>
+        <th>LPN</th>
+        <th>CODIGO</th>
+        <th>DESCRIPCION</th>
+        <th>STOCK</th>
+        <th>UBICACION ACTIVO</th>
+        <th>DISP ACTIVO UND</th>
+        <th>DISP ACTIVO BUL</th>
+        <th>ANTIGUEDAD DIAS</th>
+      </tr>
+      ${rows.map(r => `
+        <tr>
+          ${excelCellText(r.ubicacion)}
+          ${excelCellText(r.lpn)}
+          ${excelCellText(r.codigo)}
+          <td>${htmlSeguro(r.desc)}</td>
+          <td>${fmt(r.bultos)}</td>
+          <td>${htmlSeguro(r.ubicacionActivo)}</td>
+          <td>${fmt(r.disponibleUnd)}</td>
+          <td>${fmt(r.disponibleBul)}</td>
+          <td>${fmt(r.antiguedad)}</td>
+        </tr>
+      `).join("")}
+    </table>
+  `;
+
+  descargarExcel("puntos_control_detalle_general", html);
 }
 
 function verProductos() {
@@ -1219,6 +1764,9 @@ function datosInventarioFiltrados() {
 
 function renderInventarioGeneral() {
   const data = datosInventarioFiltrados();
+  const pasillo10 = inventarioPasillo10();
+  const totalPasillo10Und = pasillo10.reduce((a, b) => a + b.unact, 0);
+  const totalPasillo10Bul = pasillo10.reduce((a, b) => a + b.unact / (b.uxb || 1), 0);
   const saturadas = data.filter(r => r.estado === "Saturado").length;
   const libera = data.filter(r => r.estado === "Libera").length;
   const disponibles = data.filter(r => r.disponible > 0).length;
@@ -1227,8 +1775,14 @@ function renderInventarioGeneral() {
     ? data.reduce((a, b) => a + pct(b.unact, b.uniMax || b.unact), 0) / data.length
     : 0;
 
-  document.getElementById("inventarioKpis").innerHTML = `<section class="kpi-grid compact">${kpi("Ubicaciones", fmt(data.length))}${kpi("Productos", fmt(productos))}${kpi("Disponibles", fmt(disponibles))}${kpi("Saturadas", fmt(saturadas), "", "danger")}${kpi("Libera", fmt(libera), "", "warn")}${kpi("Ocupacion prom.", `${ocupacionPromedio.toFixed(1)}%`)}</section>`;
-  document.getElementById("inventarioVista").innerHTML = tabla(["Codigo", "Descripcion", "Ubicacion", "UXB", "Actual", "Asignado", "Disponible", "Futuro", "Estado"], data.map(r => {
+  document.getElementById("inventarioKpis").innerHTML = `<section class="kpi-grid compact">${kpi("Ubicaciones", fmt(data.length))}${kpi("Productos", fmt(productos))}${kpi("Disponibles", fmt(disponibles))}${kpi("Saturadas", fmt(saturadas), "", "danger")}${kpi("Libera", fmt(libera), "", "warn")}${kpi("Pasillo 10 UND", fmt(totalPasillo10Und), "no operativo", totalPasillo10Und > 0 ? "danger" : "")}${kpi("Ocupacion prom.", `${ocupacionPromedio.toFixed(1)}%`)}</section>`;
+  const alertaPasillo10 = pasillo10.length ? `
+    <div class="notice danger">
+      MASS-10 no debe tener mercaderia. Se encontro stock en ${fmt(pasillo10.length)} ubicaciones: ${fmt(totalPasillo10Und)} unidades / ${fmt(totalPasillo10Bul)} bultos.
+      <button onclick="exportarInventarioPasillo10()">Excel pasillo 10</button>
+    </div>
+  ` : "";
+  document.getElementById("inventarioVista").innerHTML = alertaPasillo10 + tabla(["Codigo", "Descripcion", "Ubicacion", "UXB", "Actual", "Asignado", "Disponible", "Futuro", "Estado"], data.map(r => {
     const actual = modoInventario === "BUL" ? r.unact / (r.uxb || 1) : r.unact;
     const asignado = modoInventario === "BUL" ? r.uniAsig / (r.uxb || 1) : r.uniAsig;
     const disponible = modoInventario === "BUL" ? r.disponible / (r.uxb || 1) : r.disponible;
@@ -1247,6 +1801,37 @@ function renderInventarioGeneral() {
       </tr>
     `;
   }));
+}
+
+function exportarInventarioPasillo10() {
+  const data = inventarioPasillo10();
+  if (!data.length) return alert("No hay stock en MASS-10 para exportar");
+
+  const html = `
+    <table border="1">
+      <tr>
+        <th>CODIGO</th>
+        <th>DESCRIPCION</th>
+        <th>UBICACION</th>
+        <th>UXB</th>
+        <th>UNIDADES</th>
+        <th>BULTOS</th>
+        <th>ESTADO</th>
+      </tr>
+      ${data.map(r => `
+        <tr>
+          ${excelCellText(r.codigo)}
+          <td>${htmlSeguro(r.desc)}</td>
+          ${excelCellText(r.ubicacion)}
+          <td>${fmt(r.uxb)}</td>
+          <td>${fmt(r.unact)}</td>
+          <td>${fmt(r.unact / (r.uxb || 1))}</td>
+          <td>PASILLO NO OPERATIVO</td>
+        </tr>
+      `).join("")}
+    </table>
+  `;
+  descargarExcel("inventario_mass_10_no_operativo", html);
 }
 
 function renderInventarioPasillos() {
@@ -1339,7 +1924,7 @@ function productosSinUbicacionActivo() {
   dataInventario.forEach(i => {
     const codigo = normalizar(i.PRODUCTO);
     const ubicacion = limpiar(i.UBICACION);
-    if (!codigo || !ubicacion) return;
+    if (!codigo || !ubicacion || esMassPasillo10(ubicacion)) return;
     if (!invActivoPorProducto.has(codigo)) invActivoPorProducto.set(codigo, []);
     invActivoPorProducto.get(codigo).push(ubicacion);
   });
@@ -1360,6 +1945,7 @@ function productosSinUbicacionActivo() {
     const ubicacion = limpiar(u.MASCARA);
     const tipo = tipoUbicacion(u);
     if (!codigo || codigo === "-----------") return;
+    if (esMassPasillo10(ubicacion)) return;
     if (!ubicacionesPorProducto.has(codigo)) ubicacionesPorProducto.set(codigo, []);
     ubicacionesPorProducto.get(codigo).push({ ubicacion, tipo });
   });
@@ -1398,7 +1984,7 @@ function diagnosticoAptitudSlotting() {
     productosLpn.add(codigo);
   });
 
-  const invActivo = new Set(dataInventario.map(i => normalizar(i.PRODUCTO)).filter(Boolean));
+  const invActivo = new Set(dataInventario.filter(i => !esMassPasillo10(i.UBICACION)).map(i => normalizar(i.PRODUCTO)).filter(Boolean));
   const pedido = new Set(dataPedido.map(p => normalizar(p.PRODUCTO)).filter(Boolean));
   const aptos = productosSinUbicacionActivo();
 
@@ -1453,6 +2039,143 @@ function tipoUbicacion(row) {
   if (tipo.includes("DIN")) return "DINAMICA";
   if (tipo.includes("PER")) return "PERMANENTE";
   return tipo || "SIN TIPO";
+}
+
+function productoPorCodigo(codigo) {
+  const cod = normalizar(codigo);
+  return dataProductos.find(p => normalizar(p.CODIGO) === cod);
+}
+
+function reportePasillo10NoOperativo() {
+  const filas = [];
+  const maestroPorUbicacion = new Map();
+
+  dataUbicaciones.forEach(u => {
+    const ubicacion = limpiar(u.MASCARA || u.UBICACION);
+    if (!esMassPasillo10(ubicacion)) return;
+
+    const tipo = tipoUbicacion(u);
+    const codigo = normalizar(u.PRODUCTO);
+    const productoSeteado = codigo && codigo !== "-----------" ? codigo : "";
+    const prod = productoPorCodigo(productoSeteado);
+    maestroPorUbicacion.set(ubicacion, { tipo, productoSeteado });
+    if (tipo !== "DINAMICA" && tipo !== "PERMANENTE" && !productoSeteado) return;
+
+    filas.push({
+      origen: "MAESTRO UBICACIONES",
+      ubicacion,
+      tipo,
+      codigo: productoSeteado,
+      descripcion: prod?.DESCRIPCION || limpiar(u.DESCRIPCION),
+      unidades: 0,
+      bultos: 0,
+      alerta: productoSeteado
+        ? "PRODUCTO SETEADO EN PASILLO NO OPERATIVO"
+        : "UBICACION SETEADA EN PASILLO NO OPERATIVO"
+    });
+  });
+
+  inventarioPasillo10().forEach(i => {
+    const maestro = maestroPorUbicacion.get(i.ubicacion) || {};
+    filas.push({
+      origen: "INV_ACTIVO",
+      ubicacion: i.ubicacion,
+      tipo: maestro.tipo || "SIN MAESTRO",
+      codigo: i.codigo,
+      descripcion: i.desc,
+      unidades: i.unact,
+      bultos: i.unact / (i.uxb || 1),
+      alerta: "STOCK EN PASILLO NO OPERATIVO"
+    });
+  });
+
+  return filas.sort((a, b) => ordenarUbicacion(a.ubicacion, b.ubicacion) || a.origen.localeCompare(b.origen));
+}
+
+function exportarPasillo10NoOperativo() {
+  const data = reportePasillo10NoOperativo();
+  if (!data.length) return alert("No se encontraron ubicaciones seteadas ni stock en MASS-10");
+
+  const html = `
+    <table border="1">
+      <tr>
+        <th>ORIGEN</th>
+        <th>UBICACION</th>
+        <th>TIPO</th>
+        <th>CODIGO SETEADO/STOCK</th>
+        <th>DESCRIPCION</th>
+        <th>UNIDADES</th>
+        <th>BULTOS</th>
+        <th>ALERTA</th>
+      </tr>
+      ${data.map(r => `
+        <tr>
+          <td>${htmlSeguro(r.origen)}</td>
+          ${excelCellText(r.ubicacion)}
+          <td>${htmlSeguro(r.tipo)}</td>
+          ${excelCellText(r.codigo)}
+          <td>${htmlSeguro(r.descripcion)}</td>
+          <td>${fmt(r.unidades)}</td>
+          <td>${fmt(r.bultos)}</td>
+          <td>${htmlSeguro(r.alerta)}</td>
+        </tr>
+      `).join("")}
+    </table>
+  `;
+  descargarExcel("mass_10_no_operativo", html);
+}
+
+function ubicacionesSeteadasBloqueadas(codigosBloqueados = codigosProductoBloqueados()) {
+  const codigos = codigosBloqueados instanceof Set ? codigosBloqueados : new Set(codigosBloqueados || []);
+  return dataUbicaciones
+    .map(u => {
+      const codigo = normalizar(u.PRODUCTO);
+      const ubicacion = limpiar(u.MASCARA || u.UBICACION);
+      if (!codigo || codigo === "-----------" || !codigos.has(codigo)) return null;
+      const prod = productoPorCodigo(codigo);
+      const tipo = tipoUbicacion(u);
+      return {
+        codigo,
+        descripcion: prod?.DESCRIPCION || limpiar(u.DESCRIPCION),
+        ubicacion,
+        tipo,
+        pasillo: pasilloMass(ubicacion) || "-",
+        estado: esMassPasillo10(ubicacion)
+          ? "BLOQUEADO SETEADO EN MASS-10"
+          : "BLOQUEADO SETEADO EN ACTIVO"
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.codigo.localeCompare(b.codigo) || ordenarUbicacion(a.ubicacion, b.ubicacion));
+}
+
+function exportarSeteadosBloqueados() {
+  const data = ubicacionesSeteadasBloqueadas();
+  if (!data.length) return alert("No hay productos bloqueados seteados en ubicaciones activas");
+
+  const html = `
+    <table border="1">
+      <tr>
+        <th>CODIGO</th>
+        <th>DESCRIPCION</th>
+        <th>UBICACION SETEADA</th>
+        <th>TIPO UBICACION</th>
+        <th>PASILLO</th>
+        <th>ESTADO</th>
+      </tr>
+      ${data.map(r => `
+        <tr>
+          ${excelCellText(r.codigo)}
+          <td>${htmlSeguro(r.descripcion)}</td>
+          ${excelCellText(r.ubicacion)}
+          <td>${htmlSeguro(r.tipo)}</td>
+          <td>${htmlSeguro(r.pasillo)}</td>
+          <td>${htmlSeguro(r.estado)}</td>
+        </tr>
+      `).join("")}
+    </table>
+  `;
+  descargarExcel("bloqueo_productos_seteados_activo", html);
 }
 
 function mapaPasillosSlotting() {
@@ -1668,7 +2391,7 @@ function verSlotting() {
 }
 
 function excelCellText(valor) {
-  return `<td style="mso-number-format:'\\@';">${valor ?? ""}</td>`;
+  return `<td style="mso-number-format:'\\@';">${htmlSeguro(valor ?? "")}</td>`;
 }
 
 function exportarSlottingDinamicas() {
@@ -1875,7 +2598,7 @@ function verBloqueo() {
   });
 
   const codigoSet = new Set(productos.map(p => p.codigo).filter(Boolean));
-  const activo = consolidarInventario().filter(r => codigoSet.has(r.codigo));
+  const activo = inventarioComparable().filter(r => codigoSet.has(r.codigo));
   const lpnsBloqueados = lpnsOperativos().filter(r => codigoSet.has(normalizar(r.CODIGO)));
   productos.forEach(p => {
     p.operativo = p.codigo ? resumenOperativoBloqueado(p.codigo, activo, lpnsBloqueados) : null;
@@ -1890,6 +2613,9 @@ function verBloqueo() {
   const totalReserva = reserva.reduce((a, b) => a + num(b.BULTOS), 0);
   const totalSeparado = separado.reduce((a, b) => a + num(b.BULTOS), 0);
   const totalOtras = otrasUbicaciones.reduce((a, b) => a + num(b.BULTOS), 0);
+  const pasillo10 = reportePasillo10NoOperativo();
+  const totalPasillo10Stock = pasillo10.reduce((a, b) => a + num(b.bultos), 0);
+  const seteadosBloqueados = ubicacionesSeteadasBloqueadas(codigoSet);
 
   document.getElementById("modulo").innerHTML = `
     <section class="kpi-grid compact">
@@ -1900,7 +2626,20 @@ function verBloqueo() {
       ${kpi("Ya separado BUL", fmt(totalSeparado))}
       ${kpi("Otras ubic. BUL", fmt(totalOtras), "", totalOtras > 0 ? "warn" : "")}
       ${kpi("Por retirar", fmt(totalActivo + totalReserva + totalOtras), "activo + MASS + otras")}
+      ${kpi("MASS-10 alertas", fmt(pasillo10.length), `${fmt(totalPasillo10Stock)} bultos`, pasillo10.length ? "danger" : "")}
+      ${kpi("Seteados activo", fmt(seteadosBloqueados.length), "bloqueados", seteadosBloqueados.length ? "danger" : "")}
     </section>
+    ${pasillo10.length ? `
+      <div class="notice danger">
+        MASS-10 no es operativo. Hay ubicaciones seteadas o stock en ese pasillo y no se considera como activo disponible.
+        <button onclick="exportarPasillo10NoOperativo()">Detectar y descargar MASS-10</button>
+      </div>
+    ` : `
+      <div class="notice">
+        MASS-10 sin ubicaciones seteadas ni stock detectado.
+        <button onclick="exportarPasillo10NoOperativo()">Detectar y descargar MASS-10</button>
+      </div>
+    `}
     <div class="card">
       <div class="section-head">
         <h2>Productos bloqueados</h2>
@@ -1933,6 +2672,26 @@ function verBloqueo() {
       `}))}
     </div>
     <div class="dashboard-layout">
+      <div class="card">
+        <div class="section-head">
+          <h2>Bloqueados seteados en activo</h2>
+          <div class="filters">
+            <button onclick="exportarTablaVisible('tablaBloqueoSeteados', 'bloqueo_seteados_activo_visible')">Excel visible</button>
+            <button onclick="exportarSeteadosBloqueados()">Excel completo</button>
+            <button onclick="copiarTablaVisible('tablaBloqueoSeteados')">Copiar</button>
+          </div>
+        </div>
+        ${tablaConId("tablaBloqueoSeteados", ["Codigo", "Descripcion", "Ubicacion seteada", "Tipo", "Pasillo", "Estado"], seteadosBloqueados.map(r => `
+          <tr class="bad">
+            <td><strong>${htmlSeguro(r.codigo)}</strong></td>
+            <td>${htmlSeguro(r.descripcion)}</td>
+            <td>${htmlSeguro(r.ubicacion)}</td>
+            <td>${htmlSeguro(r.tipo)}</td>
+            <td>${htmlSeguro(r.pasillo)}</td>
+            <td><strong>${htmlSeguro(r.estado)}</strong></td>
+          </tr>
+        `), "Ningun producto bloqueado esta seteado en ubicaciones activas.")}
+      </div>
       <div class="card">
         <div class="section-head">
           <h2>Inventario activo bloqueado</h2>

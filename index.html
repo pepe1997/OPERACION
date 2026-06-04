@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Operaciones Logisticas</title>
+  <title>ANC Logistica | Control Operativo</title>
   <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
   <section id="loginView" class="login-view">
     <form class="login-card" onsubmit="login(event)">
-      <div class="brand-mark">O</div>
-      <h1>Operaciones</h1>
-      <p>Gestion de LPNS, inventario, ubicaciones, slotting y bloqueo.</p>
+      <div class="brand-mark">ANC</div>
+      <h1>ANC Logistica</h1>
+      <p>Control operativo de almacen, inventario, ubicaciones y bloqueo.</p>
       <label>Usuario<input id="usuario" autocomplete="username" required></label>
       <label>Contrasena<input id="password" type="password" autocomplete="current-password" required></label>
       <button>Ingresar</button>
@@ -22,7 +22,7 @@
   <section id="appView" hidden>
     <header class="topbar">
       <div>
-        <strong>Control operativo</strong>
+        <strong>ANC Logistica</strong>
         <span id="estadoCarga">Esperando datos...</span>
       </div>
       <div class="topbar-actions">
@@ -36,8 +36,8 @@
       <section class="panel">
         <div class="module-head">
           <div>
-            <h1>Operaciones logisticas</h1>
-            <p>Proyecto independiente sin asignacion ni dashboard de pedido. Analisis operativo desde las hojas base.</p>
+            <h1>Centro de control operativo</h1>
+            <p>Monitoreo diario de LPNs, inventario activo, ubicaciones, slotting, puntos de control y bloqueo.</p>
           </div>
           <button class="soft" onclick="exportarImagen('modulo', 'operaciones')">Imagen</button>
         </div>
@@ -51,6 +51,8 @@
           <button onclick="verInventario()">Inventario</button>
           <button onclick="verSlotting()">Slotting</button>
           <button onclick="verBloqueo()">Bloqueo</button>
+          <button onclick="verBuscadorGlobal()">Buscador</button>
+          <button onclick="verDiagnostico()">Diagnostico</button>
         </nav>
 
         <div id="modulo">
