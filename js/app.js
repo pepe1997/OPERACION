@@ -234,7 +234,7 @@ function prepararHtmlExcel(html) {
 }
 
 function lpnsOperativos() {
-  return dataLPN.filter(r => ["Ubicado", "Recibido"].includes(limpiar(r.ESTADO)));
+  return dataLPN.filter(r => ["UBICADO", "RECIBIDO"].includes(normalizar(r.ESTADO)));
 }
 
 function resumenLpn() {
@@ -1429,6 +1429,7 @@ function calcularPuntosControl() {
       lpn: limpiar(r.LPN),
       codigo: normalizar(r.CODIGO),
       desc: limpiar(r.DESCRIPCION),
+      estadoLpn: limpiar(r.ESTADO),
       fecha: limpiar(r.FECHA),
       antiguedad,
       bucket: bucketControl(antiguedad),
@@ -1637,10 +1638,11 @@ function abrirDetallePuntoControl(detalleKey) {
           <button class="ghost" onclick="cerrarDetallePuntoControl()">Cerrar</button>
         </div>
       </div>
-      ${tablaConId("tablaDetallePuntoControl", ["Ubicacion", "LPN", "Codigo", "Descripcion", "Stock", "Ubicacion activo", "Disp activo UND", "Disp activo BUL", "Antiguedad dias"], rows.map(r => `
+      ${tablaConId("tablaDetallePuntoControl", ["Ubicacion", "LPN", "Estado LPN", "Codigo", "Descripcion", "Stock", "Ubicacion activo", "Disp activo UND", "Disp activo BUL", "Antiguedad dias"], rows.map(r => `
         <tr class="${r.antiguedad >= 7 ? "bad" : r.antiguedad >= 3 ? "warn" : ""}">
           <td>${htmlSeguro(r.ubicacion)}</td>
           <td><strong>${htmlSeguro(r.lpn)}</strong></td>
+          <td><strong>${htmlSeguro(r.estadoLpn)}</strong></td>
           <td>${htmlSeguro(r.codigo)}</td>
           <td>${htmlSeguro(r.desc)}</td>
           <td class="number">${fmt(r.bultos)}</td>
@@ -1683,6 +1685,7 @@ function exportarDetallePuntosControlGeneral() {
       <tr>
         <th>UBICACION</th>
         <th>LPN</th>
+        <th>ESTADO LPN</th>
         <th>CODIGO</th>
         <th>DESCRIPCION</th>
         <th>STOCK</th>
@@ -1695,6 +1698,7 @@ function exportarDetallePuntosControlGeneral() {
         <tr>
           ${excelCellText(r.ubicacion)}
           ${excelCellText(r.lpn)}
+          <td>${htmlSeguro(r.estadoLpn)}</td>
           ${excelCellText(r.codigo)}
           <td>${htmlSeguro(r.desc)}</td>
           <td>${fmt(r.bultos)}</td>
